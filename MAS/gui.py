@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import  *
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 import glob
 from MAS.functions import *
 import tkinter.ttk
@@ -18,7 +18,7 @@ def GUI():
                 raise
             validate_float.old_value = new_value
 
-        except:
+        except (ValueError, RuntimeError):
             var.set(validate_float.old_value)
 
 
@@ -44,9 +44,9 @@ def GUI():
         try:
             new_nest_threshold = float(Nestthreshold.get())
             new_DLC_threshold = float(threshold.get())
-        except:
-            print("WRONG ENTRY")
-            window.quit
+        except ValueError:
+            messagebox.showerror("MAS", "Thresholds must be numbers.")
+            return
         if not glob.glob(pathway + '/*.mp4'):
             quit()
         PRTAnalysis(video_path = pathway , use_backup=use_backup, show_nest = visual, use_CSV = use_CSV, draw_DLC_pred = draw_pred,
