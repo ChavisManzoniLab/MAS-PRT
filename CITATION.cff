@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use MAS, please cite it as below."
+type: software
+title: "MAS-PRT: Machine-Automated Scoring of the Pup Retrieval Test"
+abstract: >-
+  Pipeline that scores the pup retrieval test automatically from video (DeepLabCut
+  pose estimation of dam and pup, Detectron2 nest detection): time to first encounter,
+  time to retrieval, distances and nest size, with mixed-effects statistical analysis
+  of trial-level results grouped by litter.
+authors:
+  - name: "Chavis Manzoni Team, INMED, INSERM"
+doi: 10.5281/zenodo.23666985
+repository-code: "https://github.com/OliManzoni/MAS-PRT"
+license: MIT
+keywords:
+  - pup retrieval
+  - maternal behaviour
+  - DeepLabCut
+  - behavioural scoring
+  - mixed models

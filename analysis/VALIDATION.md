@@ -1,5 +1,20 @@
 # Computational verification
 
+## Release 1.3.0
+
+- Boundary fits: a data set without litter-to-litter slope variation, which aborted
+  release 1.2.0 with `LinAlgError: Singular matrix`, now runs to the end
+  (`tests/test_mixed_models.py`; the test fails on 1.2.0).
+- With identical seeds, all effect sizes, standardized bootstrap intervals and Wald
+  contrasts are identical to release 1.2.0 (five outcomes, synthetic data); the
+  bootstrap refits were moved into a shared function without changing the random
+  sequence.
+- Bootstrap p-values: columns present, values in [1/(n+1), 1], reproducible with a
+  fixed seed, intervals contain the estimate, joint term tests calibrated.
+- Notebook code cells re-synchronized with the script and executed in order in a
+  fresh Python process on a synthetic CSV.
+
+
 Release 1.2.0 was checked on synthetic inputs outside this distribution. No
 experimental or simulated datasets or results are included in this folder.
 The scientific suitability/assumptions must be assessed for each dataset.

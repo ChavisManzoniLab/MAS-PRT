@@ -12,7 +12,7 @@ MAS is a pipeline designed to score automatically the Pup Retrieval Test. It com
 - Distance
 - Size of the Nest
 
-More information in *DOI*
+Software archive (Zenodo): [10.5281/zenodo.23666985](https://doi.org/10.5281/zenodo.23666985). See `CITATION.cff` for how to cite.
 
 
 [Installation guide](https://mas.readthedocs.io/en/latest/install.html#installation)
@@ -20,10 +20,16 @@ More information in *DOI*
 
 To work, MAS uses a DeepLabCut detection of both the pup and the dam, and an automated detection of the Nest using Detectron2
 
-## DeepLabCut 3 compatibility preview
+## DeepLabCut version on this branch
 
-The `codex/dlc3-compatibility` branch targets DeepLabCut 3.0.2 and Python 3.10–3.12. It includes compatibility changes for DLC 3 multi-animal inference and CSV output. The original installation instructions and releases remain the reference for the published DLC 2 workflow.
+The `main` branch currently contains the DeepLabCut 3.0.2 adaptation (Python 3.10–3.12), which runs the existing TensorFlow-trained model through DLC 3's TensorFlow engine. It has passed synthetic adapter and scoring checks only: **it has not been validated on real videos** against the published DeepLabCut 2 workflow. The original installation instructions and releases remain the reference for published analyses. See [DLC3 migration notes](DLC3_MIGRATION.md).
 
-This preview has passed synthetic adapter checks. It still needs validation with the trained DLC model, nest detector, and representative videos before use for scientific analyses. See [DLC3 migration notes](DLC3_MIGRATION.md) for setup and validation details.
+## Scoring thresholds
+
+Pixel thresholds are set in `MAS/config.py`: `ENCOUNTER_THRESHOLD_PX` (100 px, dam head–pup distance counted as an encounter), `MIN_STEP_PX` (10 px, dam moves at or below this between frames are ignored as jitter, so total distance is a lower bound) and `NEST_BORDER_THRESHOLD` (10 px). The defaults are those of the published analyses; they depend on camera resolution and distance and should be checked for a new setup. Pixel distances are converted to cm with the dam's body length (`DAMSIZECM`).
+
+## Tests
+
+`python -m pytest tests -q` runs the scoring and statistical tests (no GPU or DLC needed); they also run automatically on GitHub for every change.
 
 

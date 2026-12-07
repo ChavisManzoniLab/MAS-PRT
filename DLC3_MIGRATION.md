@@ -1,6 +1,6 @@
 # MAS adaptation for DeepLabCut 3.0.2 — validation candidate
 
-This local branch targets the published DeepLabCut 3.0.2 wheel (its metadata and analyze_videos signature were inspected). The development branch advertises 3.0.3, which was not available from the package index during verification.
+This adaptation, now merged into `main`, targets the published DeepLabCut 3.0.2 wheel (its metadata and analyze_videos signature were inspected). The development branch advertises 3.0.3, which was not available from the package index during verification.
 
 ## Installation in a separate environment
 Use Python 3.10–3.12 (3.12 used for adapter checks). Configure PyTorch for the machine following the official PyTorch instructions, then install this source with `python -m pip install .`. Install Detectron2 separately following its official build instructions for that PyTorch/platform combination. Tkinter is required for the MAS GUI. The complete dependency environment has not yet been resolved/installed and tested together.
