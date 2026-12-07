@@ -22,6 +22,10 @@ Software archive (Zenodo): [10.5281/zenodo.23666985](https://doi.org/10.5281/zen
 
 To work, MAS uses a DeepLabCut detection of both the pup and the dam, and an automated detection of the Nest using Detectron2
 
+## Trained models
+
+The trained models (DeepLabCut pose model `PRT-Benj-2024-01-30` and Detectron2 nest detector `Nest10`) are archived on Zenodo: [10.5281/zenodo.24935942](https://doi.org/10.5281/zenodo.24935942). At first launch MAS downloads `Models.zip` from Zenodo, checks its SHA-256 (`3022e73f…822b`) and extracts it into the package; the former Google Drive copy is only used as a fallback. Without internet access, download `Models.zip` from the Zenodo record and unzip it into the `MAS` folder (or run `python -m MAS.models_download`).
+
 ## DeepLabCut version
 
 The `main` branch runs the **published DeepLabCut 2 workflow** (TensorFlow-trained model `PRT-Benj-2024-01-30`); follow the [installation guide](https://mas.readthedocs.io/en/latest/install.html#installation). Use it for scientific analyses.
