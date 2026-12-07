@@ -1,7 +1,6 @@
 import logging
 import warnings
 import pandas as pd
-from MAS.tracking_io import read_tracking_csv
 import math as m
 import numpy as np
 import cv2
@@ -289,9 +288,9 @@ def timestamp_read(path_to_video, csv):
     """
     Get the frame value in second of the video. Useful when videos are corrupted
     """
-    vid_name = path.basename(csv).split('DLC', 1)[0]
+    vid_name = csv.split('_')[0]
     vid_name = vid_name.replace('DLC', '')
-    video = path.join(path_to_video, vid_name + '.mp4')
+    video = path_to_video +'\\'+ vid_name + ".mp4"
     cap = cv2.VideoCapture(video)
     timestamps = []
 
@@ -321,11 +320,11 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
                                       'distanceFEtoRet pixel'))
  
     #Prepare the list to match CSV and video
-    path_to_csv = path.join(path_to_csv, '*.csv')
+    path_to_csv = str(path_to_csv+"\*.csv")
     CSVList = glob.glob(path_to_csv)
     CSVList_short = []
     for csvItem in CSVList:
-        vid_name = path.basename(csvItem).split('DLC', 1)[0]
+        vid_name = csvItem.split('_')[0]
         vid_name = path.basename(vid_name.replace('DLC', ''))
         CSVList_short.append(vid_name)
 
@@ -353,7 +352,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
         try:
             timestamps, vid_name = timestamp_read(video_path, str(path.basename(path.normpath(CSVList[csvIndex]))))
             print("lentim",len(timestamps))
-            df = read_tracking_csv(CSVList[csvIndex])
+            df = pd.read_csv(CSVList[csvIndex], skiprows = 3)         
             meandf, dam_size = mean_calculator(df, likelihood = DLC_threshold)
             remove_outliers(meandf)
             dataf.loc[i, 'video'] = vid_name
@@ -363,7 +362,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             #Try to extrapolate the pixel to cm size via the size of the Dam
             try:
                 pixcoef = DAMSIZECM/dam_size
-            except:
+            except (ZeroDivisionError, TypeError):  # dam body length not measurable
                 pixcoef = None
             dataf.loc[i, 'pixelcoef'] = pixcoef
             if f != None: #If First encounter, get the frames in seconds 
@@ -399,8 +398,18 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             dataf.loc[i, 'Area of Nest pixel'] = poly_dict["area"][dictIndex]
         
         except Exception as exc:
-            raise RuntimeError(f"Scoring failed for {video}: {exc}") from exc
-
+            # As in the published version the row is marked NOT FOUND, but the cause is now reported.
+            warnings.warn(f"Scoring failed for {video}: {exc!r}", RuntimeWarning)
+            dataf.loc[i, 'video'] = "NOT FOUND"
+            dataf.loc[i, 'success frame'] = None
+            dataf.loc[i, 'success sec'] = None
+            dataf.loc[i,'distanceFEtoRet pixel'] = None
+            dataf.loc[i, 'firstEncounter sec'] = None
+            dataf.loc[i,'distanceToFirstEncounter'] = None
+            dataf.loc[i, 'firstEncounter frame'] = None
+            dataf.loc[i, 'distance pixel'] = None
+            dataf.loc[i, 'Area of Nest pixel'] = None
+    
     file_created = False
     increment = 0
     while not file_created:
@@ -408,7 +417,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             data = pd.ExcelWriter(path_to_output +'/dataOutput_' + str(increment) + '.xlsx' ,
                                    mode = 'x', engine='xlsxwriter') #the output file with the success
             file_created = True
-        except:
+        except FileExistsError:
             increment += 1
         if increment >= 30:
             raise ValueError("ANTIJAM")
@@ -500,8 +509,8 @@ def PRTAnalysis(video_path , detector_path = NESTDETECTOR,  use_backup = False,
                 continue
             try: 
                 draw_nest_on_vid(file, nest_dict["polygon"][dict_index])
-            except: 
-                print('DRAWING ERROR')
+            except Exception as exc:
+                warnings.warn(f"Drawing the nest failed for {video}: {exc!r}", RuntimeWarning)
                 continue
         vid_list = os.listdir(video_path)
         vid_nest = str(os.path.dirname(video_path) + '/video_With_Nest')

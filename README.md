@@ -20,9 +20,11 @@ Software archive (Zenodo): [10.5281/zenodo.23666985](https://doi.org/10.5281/zen
 
 To work, MAS uses a DeepLabCut detection of both the pup and the dam, and an automated detection of the Nest using Detectron2
 
-## DeepLabCut version on this branch
+## DeepLabCut version
 
-The `main` branch currently contains the DeepLabCut 3.0.2 adaptation (Python 3.10–3.12), which runs the existing TensorFlow-trained model through DLC 3's TensorFlow engine. It has passed synthetic adapter and scoring checks only: **it has not been validated on real videos** against the published DeepLabCut 2 workflow. The original installation instructions and releases remain the reference for published analyses. See [DLC3 migration notes](DLC3_MIGRATION.md).
+The `main` branch runs the **published DeepLabCut 2 workflow** (TensorFlow-trained model `PRT-Benj-2024-01-30`); follow the [installation guide](https://mas.readthedocs.io/en/latest/install.html#installation). Use it for scientific analyses.
+
+An adaptation to DeepLabCut 3.0.2 (Python 3.10–3.12) is kept on the [`dlc3` branch](https://github.com/OliManzoni/MAS-PRT/tree/dlc3), with its migration notes. It has passed synthetic checks only and **has not been validated on real videos**: before adopting it, score 10–20 videos already scored with DeepLabCut 2 and compare first-encounter and retrieval times and distances. The DeepLabCut team plans to phase out its TensorFlow engine, so a PyTorch model (and a new validation) will eventually be needed.
 
 ## Scoring thresholds
 
@@ -30,6 +32,9 @@ Pixel thresholds are set in `MAS/config.py`: `ENCOUNTER_THRESHOLD_PX` (100 px, d
 
 ## Tests
 
-`python -m pytest tests -q` runs the scoring and statistical tests (no GPU or DLC needed); they also run automatically on GitHub for every change.
+`python -m pytest tests -q` runs the scoring and statistical tests (no GPU or DeepLabCut needed); they also run automatically on GitHub for every change.
 
 
+## Statistical analysis
+
+The [analysis folder](analysis/README.md) contains a documented Jupyter notebook and equivalent Python script for distance and trial-order mixed-effects analyses. Input columns, group labels, reference levels, outcomes and units are configurable for compatible trial-level pup-retrieval datasets. The code includes effect-size estimates and confidence intervals; datasets are supplied by the user.
