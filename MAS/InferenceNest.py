@@ -7,6 +7,7 @@ import cv2
 import pycocotools.mask as mask
 from pycocotools.coco import COCO
 import os
+import warnings
 from PIL import Image
 import numpy as np
 from matplotlib import pyplot as plt
@@ -35,7 +36,7 @@ def frame_extract(video_path, frame_per_vid = 1):
         frameperVid : The number of frame to extract per video. 
        
        """
-    path_to_video = os.path.join(video_path, '*.mp4')
+    path_to_video = str(video_path+"\*.mp4")
      #Clear target output directory if needed
     output = glob.glob(str(video_path + "/frames/")) 
 
@@ -43,7 +44,7 @@ def frame_extract(video_path, frame_per_vid = 1):
         for f in output:
                 os.chmod(f, stat.S_IWRITE)
                 shutil.rmtree(f)
-    except:
+    except OSError:
         pass
 
     os.makedirs(str(video_path + "/frames/"), exist_ok = True)
@@ -54,7 +55,7 @@ def frame_extract(video_path, frame_per_vid = 1):
         totalframecount= int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         try:
             mkdir(FileName)
-        except: 
+        except FileExistsError: 
             pass
         segment = (totalframecount-100) / frame_per_vid 
         for i in range(0,frame_per_vid) :
@@ -120,11 +121,11 @@ def predict_nest(detector_path, image_dir, visual = False, nest_simplification =
         visual_path = str(temp + '/NestImage')
         if not path.isdir(visual_path) :
             os.mkdir(visual_path)
-    for folder in glob.glob(os.path.join(image_dir, '*')):
+    for folder in glob.glob(str(image_dir +"\*")):
         vidname = str(path.basename(path.normpath(folder))).replace(".mp4","")
         mask = []
         
-        for image in glob.glob(os.path.join(folder, '*.jpg')):
+        for image in glob.glob(str(folder + "\*.jpg")):
             inputs = cv2.imread(image)
             result = predictor(inputs)
             
@@ -185,7 +186,8 @@ def predict_nest(detector_path, image_dir, visual = False, nest_simplification =
             results["area"].append(polygon.area)
             results["rawpolygon"].append(polygon2)
     
-        except:
+        except Exception as exc:  # no usable nest mask: the video is scored without a nest
+            warnings.warn(f"Nest detection failed for {vidname}: {exc!r}", RuntimeWarning)
             results["confidence"].append(0)
             results["polygon"].append(0)
             results["area"].append(0)
@@ -201,7 +203,7 @@ def predict_nest(detector_path, image_dir, visual = False, nest_simplification =
     results['rawpolygon'] = tuple(results['rawpolygon'])
     results['polygon'] = tuple(results['polygon'])
     filename = os.path.dirname(image_dir) 
-    os.makedirs(os.path.join(filename, 'models'), exist_ok=True)
-    with open(os.path.join(filename, 'models', 'nestDict.pkl'), 'wb') as f:
+    os.makedirs(str(filename + '\\Models'), exist_ok=True)
+    with open(filename+ '\\Models\\nestDict.pkl', 'wb') as f:
         pickle.dump(results, f)
     return results

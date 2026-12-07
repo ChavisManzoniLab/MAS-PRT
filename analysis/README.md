@@ -122,7 +122,10 @@ inconsistent configured labels and duplicate trial orders fail with a clear erro
 
 ## Models and tests
 
-Fits use REML. Reference coding is retained in predictions and contrasts. In
+Fits use REML. When a gradient-based optimizer hits a singular matrix — typically a
+litter variance or random-slope variance estimated at zero, common with few litters —
+the fit is retried with derivative-free optimizers (Powell, then Nelder–Mead) instead of
+aborting; the optimizer used is reported in the model warnings. Reference coding is retained in predictions and contrasts. In
 latency models `Trial_centered = Trial - trial_origin` is used for both fixed and
 random slopes. With freely estimated intercept-slope covariance this preserves
 fitted curves and interaction tests, apart from fitting tolerance. The treatment
@@ -141,8 +144,18 @@ Under interactions, simple terms are conditional: the distance treatment term
 compares treatments within the reference sex; the sex term compares sexes within
 the reference treatment. In latency models the trial term is the reference
 slope and the treatment term is evaluated at `trial_origin`. Exported hypotheses
-make these meanings explicit. Tests are asymptotic Wald z/chi-square tests; no
-Kenward-Roger or Satterthwaite adjustment is introduced.
+make these meanings explicit. `p_raw` values are asymptotic Wald z/chi-square tests; no
+Kenward-Roger or Satterthwaite adjustment is introduced. With few litters these are
+optimistic, so version 1.3.0 adds **parametric bootstrap-t** inference (`p_boot`,
+`CI95_low_boot`, `CI95_high_boot`, and BH-adjusted `p_boot_BH` /
+`p_boot_BH_within_family_optional`; `p_boot` for each joint term test). The fitted model
+simulates new litter effects and residuals on the same design; each data set is refitted
+and the distribution of (estimate* − estimate)/SE* (or of the centred joint Wald
+statistic) calibrates the observed statistic: `p_boot = (1 + #{|t*| ≥ |z|}) / (n + 1)`.
+The same refits serve the standardized-effect intervals, so `--effect-bootstrap`
+(default 1,000) sets the number of refits for both; the smallest attainable `p_boot` is
+1/(n + 1). `p_raw` is unchanged. Decide before looking at the results which column you
+will report (with few litters, `p_boot` is the more reliable).
 
 Distance contrasts use the same fitted factorial model. BH adjustment is over
 the configured distance family, separately per outcome. Bonferroni values are

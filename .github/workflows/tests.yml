@@ -1,0 +1,22 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install test dependencies
+        # Scoring functions and the statistical analysis only; DeepLabCut and
+        # Detectron2 inference are not exercised in CI.
+        run: python -m pip install pytest pandas numpy shapely scipy "statsmodels>=0.14,<0.16" patsy matplotlib openpyxl
+      - name: Run tests
+        run: python -m pytest tests -q

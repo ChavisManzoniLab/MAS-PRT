@@ -1,5 +1,6 @@
+import logging
+import warnings
 import pandas as pd
-from MAS.tracking_io import read_tracking_csv
 import math as m
 import numpy as np
 import cv2
@@ -9,7 +10,7 @@ import glob
 from MAS.InferenceNest import *
 import stat
 import shutil
-from statistics import mean
+from statistics import mean, StatisticsError
 from MAS.config import *
 from MAS.inferenceMice import *
 
@@ -84,7 +85,7 @@ def mean_calculator(df, likelihood = 0.7):
             meandf.loc[frame, 'pupy'] = -1
         try : 
             meanlist = mean(size_list)
-        except:
+        except StatisticsError:  # no frame with all four body-length points detected
             meanlist = 0
     return meandf, meanlist
 
@@ -135,7 +136,7 @@ def dam_is_lost(df, frame):
         
     return True
     
-def dam_above(df, frame, threshold = 100):
+def dam_above(df, frame, threshold = ENCOUNTER_THRESHOLD_PX):
     """
     Test the proximity of the dam and the pup during frame
     threshold is excepted in euclidian distance, in pixel
@@ -147,7 +148,7 @@ def dam_above(df, frame, threshold = 100):
 def first_encounter(df):
     #returns the frame of the first encounter of dam-pup.
     for frame in range(1, len(df)):
-        if dam_above(df, frame, 100):
+        if dam_above(df, frame, ENCOUNTER_THRESHOLD_PX):
         #    if damAbove(df, frame+1, 120):
                 return frame    
 
@@ -155,8 +156,7 @@ def dam_distance(df, nest, start = 0, stop = 0):
     """
     Returns the total distance of dam in pixel, from start to stop (in frames)
     """
-    print(stop)
-    if(stop == None):
+    if stop is None:
         stop = len(df)
     distance = 0
     for i in range(start+1, stop):
@@ -164,7 +164,7 @@ def dam_distance(df, nest, start = 0, stop = 0):
         dam2 = (df.loc[i, 'damCenterx'], df.loc[i, 'damCentery'])
         if dam[0] > 0 and dam2[0] > 0 and dam[1] > 0 and dam2[1] > 0 and not is_nest_poly(nest, dam[0],dam[1]):
             temp = dist(dam, dam2) 
-            if temp > 10 : 
+            if temp > MIN_STEP_PX : 
                 distance += temp
     return distance
 
@@ -187,6 +187,12 @@ def dist_to_nest_border(polygon, x, y):
     """
     animal = Point(x,y)
     return polygon.exterior.distance(animal)
+
+def _scan_stopped(step, frame, exc):
+    # Scans stop at the first error, as in the published version, but the cause is now
+    # reported instead of being silently swallowed (e.g. end of video or missing nest).
+    warnings.warn(f"success(): {step} stopped at frame {frame}: {exc!r}", RuntimeWarning, stacklevel=3)
+
 
 def success(df, poly, nest_border_threshold = NEST_BORDER_THRESHOLD):
     """
@@ -222,11 +228,13 @@ def success(df, poly, nest_border_threshold = NEST_BORDER_THRESHOLD):
                 try:
                     if i in in_nest_list and dist_to_nest_border(poly, pupX[i], pupY[i]) > nest_border_threshold: 
                         return i # If The pup is in the nest return success
-                except: break
+                except Exception as exc:
+                    _scan_stopped("pup-in-nest scan", i, exc)
+                    break
                 
             return None
         pupgone , iter = is_gone(pupX, pupY, i) #Return the next appearence as iter
-        print(pupgone)
+        logging.debug('pup gone: %s', pupgone)
         if dam_above(df, i-1): #If the dam is above the pup when he disappears
             if i == iter: #If pupgone return the current frame
                 iter = len(df) # iter goes to the end of the dataframe
@@ -245,7 +253,9 @@ def success(df, poly, nest_border_threshold = NEST_BORDER_THRESHOLD):
                             if pupX[test] > 0 and pupY[test] > 0 and not is_nest_poly(poly, pupX[frame], pupY[frame]):
                                 continue 
                         return frame
-                except: break
+                except Exception as exc:
+                    _scan_stopped("dam-to-nest scan", frame, exc)
+                    break
         for r in range(i, iter-5):
 
             if pupgone:
@@ -261,14 +271,16 @@ def success(df, poly, nest_border_threshold = NEST_BORDER_THRESHOLD):
                 return i 
             stuck = stuck + 1
     for j in in_nest_list:
-        print("PupinNest Frame " + str(j))
+        logging.debug('pup in nest at frame %s', j)
         if j < first_encounter(df):
-            print("wrong pup")
+            logging.debug('frame %s precedes the first encounter: ignored', j)
             continue
         try:
             if dist_to_nest_border(poly, pupX[j], pupY[j]) > nest_border_threshold and j < i:
                 return j
-        except: break
+        except Exception as exc:
+            _scan_stopped("final nest scan", j, exc)
+            break
     return i
 
 def timestamp_read(path_to_video, csv):
@@ -276,9 +288,9 @@ def timestamp_read(path_to_video, csv):
     """
     Get the frame value in second of the video. Useful when videos are corrupted
     """
-    vid_name = path.basename(csv).split('DLC', 1)[0]
+    vid_name = csv.split('_')[0]
     vid_name = vid_name.replace('DLC', '')
-    video = path.join(path_to_video, vid_name + '.mp4')
+    video = path_to_video +'\\'+ vid_name + ".mp4"
     cap = cv2.VideoCapture(video)
     timestamps = []
 
@@ -308,11 +320,11 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
                                       'distanceFEtoRet pixel'))
  
     #Prepare the list to match CSV and video
-    path_to_csv = path.join(path_to_csv, '*.csv')
+    path_to_csv = str(path_to_csv+"\*.csv")
     CSVList = glob.glob(path_to_csv)
     CSVList_short = []
     for csvItem in CSVList:
-        vid_name = path.basename(csvItem).split('DLC', 1)[0]
+        vid_name = csvItem.split('_')[0]
         vid_name = path.basename(vid_name.replace('DLC', ''))
         CSVList_short.append(vid_name)
 
@@ -340,7 +352,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
         try:
             timestamps, vid_name = timestamp_read(video_path, str(path.basename(path.normpath(CSVList[csvIndex]))))
             print("lentim",len(timestamps))
-            df = read_tracking_csv(CSVList[csvIndex])
+            df = pd.read_csv(CSVList[csvIndex], skiprows = 3)         
             meandf, dam_size = mean_calculator(df, likelihood = DLC_threshold)
             remove_outliers(meandf)
             dataf.loc[i, 'video'] = vid_name
@@ -350,7 +362,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             #Try to extrapolate the pixel to cm size via the size of the Dam
             try:
                 pixcoef = DAMSIZECM/dam_size
-            except:
+            except (ZeroDivisionError, TypeError):  # dam body length not measurable
                 pixcoef = None
             dataf.loc[i, 'pixelcoef'] = pixcoef
             if f != None: #If First encounter, get the frames in seconds 
@@ -386,8 +398,18 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             dataf.loc[i, 'Area of Nest pixel'] = poly_dict["area"][dictIndex]
         
         except Exception as exc:
-            raise RuntimeError(f"Scoring failed for {video}: {exc}") from exc
-
+            # As in the published version the row is marked NOT FOUND, but the cause is now reported.
+            warnings.warn(f"Scoring failed for {video}: {exc!r}", RuntimeWarning)
+            dataf.loc[i, 'video'] = "NOT FOUND"
+            dataf.loc[i, 'success frame'] = None
+            dataf.loc[i, 'success sec'] = None
+            dataf.loc[i,'distanceFEtoRet pixel'] = None
+            dataf.loc[i, 'firstEncounter sec'] = None
+            dataf.loc[i,'distanceToFirstEncounter'] = None
+            dataf.loc[i, 'firstEncounter frame'] = None
+            dataf.loc[i, 'distance pixel'] = None
+            dataf.loc[i, 'Area of Nest pixel'] = None
+    
     file_created = False
     increment = 0
     while not file_created:
@@ -395,7 +417,7 @@ def output_results(path_to_csv, video_path, path_to_output, poly_dict, nest_bord
             data = pd.ExcelWriter(path_to_output +'/dataOutput_' + str(increment) + '.xlsx' ,
                                    mode = 'x', engine='xlsxwriter') #the output file with the success
             file_created = True
-        except:
+        except FileExistsError:
             increment += 1
         if increment >= 30:
             raise ValueError("ANTIJAM")
@@ -487,8 +509,8 @@ def PRTAnalysis(video_path , detector_path = NESTDETECTOR,  use_backup = False,
                 continue
             try: 
                 draw_nest_on_vid(file, nest_dict["polygon"][dict_index])
-            except: 
-                print('DRAWING ERROR')
+            except Exception as exc:
+                warnings.warn(f"Drawing the nest failed for {video}: {exc!r}", RuntimeWarning)
                 continue
         vid_list = os.listdir(video_path)
         vid_nest = str(os.path.dirname(video_path) + '/video_With_Nest')

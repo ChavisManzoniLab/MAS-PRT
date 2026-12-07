@@ -24,7 +24,7 @@ from patsy import build_design_matrices, dmatrices
 from scipy import stats
 from statsmodels.stats.multitest import multipletests
 
-ANALYSIS_VERSION = "1.2.0"
+ANALYSIS_VERSION = "1.3.0"
 COLORS = {"SHAM": "#D97706", "CBD": "#15803D", "THC": "#7E22CE"}
 
 HEADERS = {
@@ -248,10 +248,25 @@ def fit_mixed_model(data, formula, random_formula):
         raise ValueError("Formula processing unexpectedly dropped rows.")
     if np.linalg.matrix_rank(model.exog) < model.exog.shape[1]:
         raise ValueError("Fixed-effect design is rank deficient; check missing groups/cells.")
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        result = model.fit(reml=True, method=["lbfgs", "bfgs", "cg"], maxiter=2000, disp=False)
+    # Gradient optimizers can hit a singular matrix when a litter variance or the
+    # random-slope variance is estimated at zero (boundary fit, common with few
+    # litters). Derivative-free optimizers are then tried instead of aborting.
+    result, singular = None, None
+    for methods in (["lbfgs", "bfgs", "cg"], ["powell"], ["nm"]):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                result = model.fit(reml=True, method=methods, maxiter=2000, disp=False)
+            except np.linalg.LinAlgError as exc:
+                singular = exc
+                continue
+        if result.converged:
+            break
+    if result is None:
+        raise RuntimeError(f"Mixed model could not be fitted with any optimizer ({singular}).")
     messages = list(dict.fromkeys(str(w.message) for w in caught))
+    if methods != ["lbfgs", "bfgs", "cg"]:
+        messages.append(f"Fitted with the {methods[0]} optimizer after gradient-based optimizers failed (boundary fit).")
     if not result.converged:
         raise RuntimeError("Mixed model did not converge. " + " | ".join(messages))
     result._prt_design_info = fixed_design.design_info
@@ -384,7 +399,7 @@ def distance_contrasts(result):
     rows = []
     for sex1, trt1, sex2, trt2, label in settings_for(result)["distance_comparisons"]:
         weights = design_row(result, trt1, sex1) - design_row(result, trt2, sex2)
-        rows.append({"comparison": label, **contrast_summary(result, weights)})
+        rows.append({"comparison": label, **contrast_summary(result, weights), "_weights": weights})
     table = pd.DataFrame(rows)
     table["p_BH"] = multipletests(table["p_raw"], method="fdr_bh")[1]
     table["p_Bonferroni"] = multipletests(table["p_raw"], method="bonferroni")[1]
@@ -409,9 +424,9 @@ def learning_contrasts(result):
         base = design_row(result, treatment, trial=origin)
         slope = design_row(result, treatment, trial=origin+1) - base
         rows.append({"family": "Baseline differences", "comparison": f"{treatment} - {ref} at trial {origin:g}",
-                     **contrast_summary(result, base - sham_base)})
+                     **contrast_summary(result, base - sham_base), "_weights": base - sham_base})
         rows.append({"family": "Slope differences", "comparison": f"{treatment} - {ref} slope",
-                     **contrast_summary(result, slope - sham_slope)})
+                     **contrast_summary(result, slope - sham_slope), "_weights": slope - sham_slope})
     table = pd.DataFrame(rows)
     table["p_BH_within_family_optional"] = np.nan
     table["family_n"] = 0
@@ -488,8 +503,114 @@ def standardize_effects(raw_effects, residual_variance):
     return np.asarray(raw_effects, dtype=float) / np.sqrt(residual_variance)
 
 
+def parametric_refits(result, data, formula, random_formula, reps, seed):
+    """Simulate ``reps`` data sets from the fitted Gaussian LMM and refit each.
+
+    Each replicate draws new litter random effects (estimated covariance) and
+    residual errors (estimated variance) on the SAME retained design, then refits
+    the full model. The refits serve both the standardized-effect intervals and the
+    bootstrap-calibrated p-values, so the simulation is run only once per outcome.
+    Returns {"fits": [None or {"beta", "cov", "scale"}], "failures", "warning_count"}.
+    """
+    rng = np.random.default_rng(seed)
+    fits, failures, warning_count = [], [], 0
+    if reps:
+        print(f"Parametric bootstrap: {reps} refits; seed={seed}", flush=True)
+        fixed_mean = np.asarray(result.model.exog) @ np.asarray(result.fe_params)
+        z = np.asarray(result.model.exog_re)
+        group_index, group_labels = pd.factorize(np.asarray(result.model.groups), sort=False)
+        g = np.asarray(result.cov_re)
+        eigenvalues, eigenvectors = np.linalg.eigh((g + g.T) / 2)
+        if eigenvalues.min() < -1e-8:
+            raise ValueError("Estimated random covariance is not positive semidefinite.")
+        root_g = eigenvectors @ np.diag(np.sqrt(np.maximum(eigenvalues, 0)))
+        sigma = float(np.sqrt(result.scale))
+        names = list(result.fe_params.index)
+        for replicate in range(reps):
+            random_effects = rng.normal(size=(len(group_labels), g.shape[0])) @ root_g.T
+            simulated = fixed_mean + np.sum(z * random_effects[group_index], axis=1) + rng.normal(0, sigma, len(data))
+            simulated_data = data.copy()
+            simulated_data["Metric"] = simulated
+            try:
+                refit, fit_warnings = fit_mixed_model(simulated_data, formula, random_formula)
+                cov = refit.cov_params().loc[names, names].to_numpy()
+                if not np.isfinite(cov).all():
+                    raise ValueError("Nonfinite fixed-effect covariance in bootstrap refit.")
+                warning_count += bool(fit_warnings)
+                fits.append({"beta": np.asarray(refit.fe_params), "cov": cov, "scale": float(refit.scale)})
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                failures.append(str(exc))
+                fits.append(None)
+            if (replicate + 1) % 100 == 0:
+                print(f"  Bootstrap refits attempted: {replicate + 1}/{reps}", flush=True)
+    return {"fits": fits, "failures": failures, "warning_count": warning_count, "seed": seed, "requested": reps}
+
+
+def bootstrap_contrast_inference(result, table, refits):
+    """Bootstrap-t p-values and 95% intervals for the contrasts of ``table``.
+
+    For each valid refit, t* = c(beta* - beta_hat) / SE*(c). The distribution of t*
+    calibrates the observed Wald z: p_boot = (1 + #{|t*| >= |z|}) / (n + 1), and the
+    interval is estimate - q(0.975) SE, estimate - q(0.025) SE. This corrects the
+    optimism of the asymptotic normal reference with few litters. Columns are added;
+    the asymptotic Wald values are kept unchanged.
+    """
+    table = table.copy()
+    valid = [fit for fit in refits["fits"] if fit is not None]
+    weights = np.stack(table.pop("_weights").to_numpy())
+    columns = ["p_boot", "CI95_low_boot", "CI95_high_boot"]
+    if not valid or len(valid) < max(2, int(np.ceil(0.9 * max(1, refits["requested"])))):
+        for column in columns:
+            table[column] = np.nan
+        table["boot_status"] = "not calculated" if not refits["requested"] else "insufficient converged refits"
+        return table
+    beta = np.asarray(result.fe_params)
+    estimate, se = table["estimate"].to_numpy(), table["SE"].to_numpy()
+    t_star = np.array([(weights @ (fit["beta"] - beta)) / np.sqrt(np.einsum("ij,jk,ik->i", weights, fit["cov"], weights))
+                       for fit in valid])
+    low_q, high_q = np.quantile(t_star, [0.025, 0.975], axis=0)
+    table["p_boot"] = (1 + (np.abs(t_star) >= np.abs(table["z"].to_numpy())).sum(axis=0)) / (len(valid) + 1)
+    table["CI95_low_boot"] = estimate - high_q * se
+    table["CI95_high_boot"] = estimate - low_q * se
+    table["boot_status"] = (f"bootstrap-t, {len(valid)} refits" +
+                            ("; low replicate count, use >=1000 for final reporting" if refits["requested"] < 1000 else ""))
+    return table
+
+
+def bootstrap_omnibus_inference(result, table, refits):
+    """Bootstrap calibration of the joint Wald chi-square of each model term.
+
+    For each term (the columns it contributes to the design), the centred statistic
+    W* = d'(L V* L')^-1 d with d = L(beta* - beta_hat) is computed on every refit;
+    p_boot = (1 + #{W* >= W_obs}) / (n + 1).
+    """
+    table = table.copy()
+    valid = [fit for fit in refits["fits"] if fit is not None]
+    if not valid or len(valid) < max(2, int(np.ceil(0.9 * max(1, refits["requested"])))):
+        table["p_boot"] = np.nan
+        return table
+    names = list(result.fe_params.index)
+    beta = np.asarray(result.fe_params)
+    cov = result.cov_params().loc[names, names].to_numpy()
+    slices = result._prt_design_info.term_name_slices
+    p_boot = []
+    for term in table["term"]:
+        if term not in slices:
+            p_boot.append(np.nan)
+            continue
+        cols = np.arange(len(names))[slices[term]]
+        observed = beta[cols] @ np.linalg.solve(cov[np.ix_(cols, cols)], beta[cols])
+        stats_star = []
+        for fit in valid:
+            d = fit["beta"][cols] - beta[cols]
+            stats_star.append(d @ np.linalg.solve(fit["cov"][np.ix_(cols, cols)], d))
+        p_boot.append((1 + np.sum(np.asarray(stats_star) >= observed)) / (len(valid) + 1))
+    table["p_boot"] = p_boot
+    return table
+
+
 def effect_size_table(result, data, formula, random_formula, learning=False,
-                      bootstrap_reps=1000, seed=20261026):
+                      bootstrap_reps=1000, seed=20261026, refits=None):
     """Raw model effects + residual-standardized effects and their uncertainty.
 
     Raw intervals: model-based unadjusted 95% Wald intervals.
@@ -521,42 +642,26 @@ def effect_size_table(result, data, formula, random_formula, learning=False,
             "standardized_CI95_high_bootstrap": np.nan,
         })
     table = pd.DataFrame(rows)
-    rng = np.random.default_rng(seed)
+    if refits is None:
+        refits = parametric_refits(result, data, formula, random_formula, bootstrap_reps, seed)
     draws = []
-    failures, warning_count = [], 0
-    if bootstrap_reps:
-        print(f"Effect-size uncertainty: {bootstrap_reps} parametric bootstrap refits; seed={seed}", flush=True)
-        fixed_mean = np.asarray(result.model.exog) @ np.asarray(result.fe_params)
-        z = np.asarray(result.model.exog_re)
-        group_index, group_labels = pd.factorize(np.asarray(result.model.groups), sort=False)
-        g = np.asarray(result.cov_re)
-        eigenvalues, eigenvectors = np.linalg.eigh((g + g.T) / 2)
-        if eigenvalues.min() < -1e-8:
-            raise ValueError("Estimated random covariance is not positive semidefinite.")
-        root_g = eigenvectors @ np.diag(np.sqrt(np.maximum(eigenvalues, 0)))
-        for replicate in range(bootstrap_reps):
-            random_effects = rng.normal(size=(len(group_labels), g.shape[0])) @ root_g.T
-            simulated = fixed_mean + np.sum(z * random_effects[group_index], axis=1) + rng.normal(0, sigma, len(data))
-            simulated_data = data.copy()
-            simulated_data["Metric"] = simulated
-            try:
-                refit, fit_warnings = fit_mixed_model(simulated_data, formula, random_formula)
-                raw_draw = weights @ np.asarray(refit.fe_params)
-                standardized_draw = standardize_effects(raw_draw, float(refit.scale))
-                if not np.isfinite(standardized_draw).all():
-                    raise ValueError("Nonfinite standardized effect in bootstrap refit.")
-                warning_count += bool(fit_warnings)
-                for index, spec in enumerate(specs):
-                    draws.append({"replicate": replicate + 1, "effect": spec["effect"],
-                                  "raw_effect": float(raw_draw[index]),
-                                  "residual_SD": float(np.sqrt(refit.scale)),
-                                  "standardized_effect": float(standardized_draw[index])})
-            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
-                failures.append(str(exc))
-            if (replicate + 1) % 100 == 0:
-                print(f"  Bootstrap refits attempted: {replicate + 1}/{bootstrap_reps}", flush=True)
+    for replicate, refit in enumerate(refits["fits"]):
+        if refit is None:
+            continue
+        raw_draw = weights @ refit["beta"]
+        standardized_draw = standardize_effects(raw_draw, refit["scale"])
+        if not np.isfinite(standardized_draw).all():
+            refits["failures"].append("Nonfinite standardized effect in bootstrap refit.")
+            continue
+        for index, spec in enumerate(specs):
+            draws.append({"replicate": replicate + 1, "effect": spec["effect"],
+                          "raw_effect": float(raw_draw[index]),
+                          "residual_SD": float(np.sqrt(refit["scale"])),
+                          "standardized_effect": float(standardized_draw[index])})
+    failures, warning_count = refits["failures"], refits["warning_count"]
     draw_table = pd.DataFrame(draws, columns=["replicate", "effect", "raw_effect", "residual_SD", "standardized_effect"])
     n_success = int(draw_table["replicate"].nunique())
+    bootstrap_reps = refits["requested"]
     adequate_success = bootstrap_reps > 0 and n_success >= max(2, int(np.ceil(0.9 * bootstrap_reps)))
     if adequate_success:
         for index, row in table.iterrows():
@@ -701,20 +806,32 @@ def run_analysis(data_path, output_dir="results", sheet_name="Sheet1", make_plot
         random_formula = "~ Trial_centered" if learning else "1"
         title = title.replace("(s)", f"({cfg['latency_unit']})") if learning else title.replace("(cm)", f"({cfg['distance_unit']})")
         result, model_warnings = fit_mixed_model(selected, formula, random_formula)
+        refits = parametric_refits(result, selected, formula, random_formula,
+                                   effect_bootstrap_reps, effect_seed + model_index)
+        contrasts = learning_contrasts(result) if learning else distance_contrasts(result)
+        contrasts = bootstrap_contrast_inference(result, contrasts, refits)
+        if learning:
+            contrasts["p_boot_BH_within_family_optional"] = np.nan
+            for indices in contrasts.groupby("family", sort=False).groups.values():
+                if contrasts.loc[indices, "p_boot"].notna().all():
+                    contrasts.loc[indices, "p_boot_BH_within_family_optional"] = multipletests(
+                        contrasts.loc[indices, "p_boot"], method="fdr_bh")[1]
+        elif contrasts["p_boot"].notna().all():
+            contrasts["p_boot_BH"] = multipletests(contrasts["p_boot"], method="fdr_bh")[1]
         tables = {
             "counts": counts,
             "included_rows": selected[["source_row", "Litter_ID", "Treatment", "Sex", "Trial", "Metric"]].copy(),
             "fixed": fixed_effects_table(result),
             "random": random_covariance_table(result),
-            "omnibus": omnibus_table(result, learning),
+            "omnibus": bootstrap_omnibus_inference(result, omnibus_table(result, learning), refits),
             "r2": nakagawa_r2(result),
-            "contrasts": learning_contrasts(result) if learning else distance_contrasts(result),
+            "contrasts": contrasts,
         }
         if learning:
             tables["slopes"] = learning_slope_estimates(result)
         effect_sizes, bootstrap_diagnostics, bootstrap_draws = effect_size_table(
             result, selected, formula, random_formula, learning,
-            bootstrap_reps=effect_bootstrap_reps, seed=effect_seed + model_index,
+            bootstrap_reps=effect_bootstrap_reps, seed=effect_seed + model_index, refits=refits,
         )
         tables["effect_sizes"] = effect_sizes
         tables["effect_bootstrap"] = bootstrap_diagnostics
@@ -783,6 +900,7 @@ def run_analysis(data_path, output_dir="results", sheet_name="Sheet1", make_plot
         "effect_size_raw_CI": "Unadjusted 95% Wald interval from fitted model",
         "effect_size_standardized_CI": "Unadjusted 95% percentile parametric bootstrap; sigma re-estimated in each refit",
         "effect_bootstrap_reps": int(effect_bootstrap_reps), "effect_bootstrap_base_seed": int(effect_seed),
+        "bootstrap_p_values": "p_boot: parametric bootstrap-t calibration of the Wald statistics (contrasts and joint term tests), using the same refits as the effect-size intervals; p_raw keeps the asymptotic Wald value",
         "analysis_settings": cfg,
     }
     (output_dir / "run_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -798,7 +916,7 @@ def main():
     parser.add_argument("--sheet", default="Sheet1", help="Worksheet name; default Sheet1")
     parser.add_argument("--no-plots", action="store_true")
     parser.add_argument("--effect-bootstrap", type=int, default=1000,
-                        help="Parametric refits per outcome for standardized-effect CIs; 0 skips CIs")
+                        help="Parametric refits per outcome for bootstrap p-values and standardized-effect CIs; 0 skips them")
     parser.add_argument("--effect-seed", type=int, default=20261026)
     parser.add_argument("--config", type=Path, help="Optional JSON for columns, outcomes, levels, references, units and comparisons")
     args = parser.parse_args()
